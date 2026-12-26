@@ -7,7 +7,7 @@ Now in "beta", feedback welcome!
 Makes use of [JFR Event Streaming](https://openjdk.org/jeps/349) as found in hotspot based JDK 14+.
 
 The InfluxDB time series database can be used as storage for the metrics,
-and an OTLP gRPC collector can ingest the same JFR data as OpenTelemetry metrics.
+and an OTLP collector (HTTP or gRPC) can ingest the same JFR data as OpenTelemetry metrics, with optional sampled stack traces as logs.
 
 The metrics are displayed in a Grafana dashboard, as shown in the following screenshots.
 
@@ -106,39 +106,80 @@ Multiple tags can be specified.
 
 The default InfluxDB database name is `jfr`.
 
-Set `--otlpEndpoint http://localhost:4318 --otlpSignal metrics --otlpFormat json` to export metrics to an OTLP HTTP collector instead of InfluxDB.
-Use `--otlpProtocol grpc --otlpEndpoint http://localhost:4317 --otlpSignal metrics` for OTLP/gRPC collectors.
-Do not include `/v1/metrics` in the configured endpoint; jfr-exporter appends the correct OTLP signal path internally for HTTP exporters.
-OTLP/HTTP uses regular HTTP transport with `POST /v1/metrics`. Use `--otlpFormat protobuf` for binary protobuf payloads (`Content-Type: application/x-protobuf`) or `--otlpFormat json` for JSON-encoded OTLP metrics (`Content-Type: application/json`).
-When OTLP export is enabled, numeric JFR event values are sent as OpenTelemetry metrics and stack traces are intentionally omitted from the metrics.
-Use `--stacktraceLogSample N` to also send the stack trace as an OTLP log record (attribute `code.stacktrace`) for 1 in every N events per event type, for example `--stacktraceLogSample 100` for large allocations. The log record carries the same tags and fields as the metric, so it can be correlated by tags and timestamp. Default is `0` (off). JFR events carry no trace context, so no trace id or span id is attached. Logs follow `--otlpProtocol` (`POST /v1/logs` for HTTP) and are always sent as protobuf, also when `--otlpFormat json` is set.
-The OTLP path also includes an example allocation-size recorder exposed as `jfr.object.allocation.bytes`, and the meter provider abstraction is designed so additional JFR metrics can be registered the same way.
-
 Use `--disableStackTraces` to limit stack traces to only the first three frames.
 
-Example to connect to process with id 1234 and send events with service name afterburner-fe:
+### Examples
+
+Connect to process with id 1234 and send events with service name afterburner-fe to InfluxDB:
 ```bash
 java -jar jfr-exporter.jar --processId 1234 \
   --tag service/afterburner-fe --tag systemUnderTest/afterburner --tag testEnvironment/performance-test \
   --duration PT30s --influxUrl http://localhost:8086
 ```
 
-Example to connect to process with id 1234 and export the same metrics to an OpenTelemetry collector:
+Export the same metrics to an OpenTelemetry HTTP collector:
 ```bash
 java -jar jfr-exporter.jar --processId 1234 \
   --tag service/afterburner-fe --tag systemUnderTest/afterburner --tag testEnvironment/performance-test \
   --duration PT30s --otlpEndpoint http://localhost:4318 --otlpSignal metrics --otlpFormat json
 ```
 
-Example to connect to process with id 1234 and export the same metrics to an OpenTelemetry gRPC collector:
+Export the same metrics to an OpenTelemetry gRPC collector:
 ```bash
 java -jar jfr-exporter.jar --processId 1234 \
   --tag service/afterburner-fe --tag systemUnderTest/afterburner --tag testEnvironment/performance-test \
   --duration PT30s --otlpProtocol grpc --otlpEndpoint http://localhost:4317 --otlpSignal metrics
 ```
 
+Also send sampled stack traces as OTLP logs, for 1 in every 100 events:
+```bash
+java -jar jfr-exporter.jar --processId 1234 \
+  --tag service/afterburner-fe \
+  --duration PT30s --otlpEndpoint http://localhost:4318 --stacktraceLogSample 100
+```
+
 To enable extra monitoring, such as safe points, or different thresholds, 
 use a saved JFR profile in the JDK used, for example saved as `mySettings`: `-XX:StartFlightRecording:settings=mySettings`
+
+## OpenTelemetry (OTLP)
+
+Set `--otlpEndpoint` to export to an OTLP collector instead of InfluxDB.
+If both `--otlpEndpoint` and `--influxUrl` are set, OTLP is used.
+
+### Endpoint and protocol
+
+* HTTP: `--otlpEndpoint http://localhost:4318`
+* gRPC: `--otlpProtocol grpc --otlpEndpoint http://localhost:4317`
+
+Give the collector base URL only.
+Do not include a signal path such as `/v1/metrics`: jfr-exporter adds it for HTTP.
+
+### Metrics
+
+Numeric JFR event values are sent as OpenTelemetry metrics.
+Stack traces are not part of the metrics.
+
+`--otlpSignal` currently only supports `metrics`.
+
+OTLP/HTTP posts to `/v1/metrics`. Choose the payload with `--otlpFormat`:
+* `protobuf` (default): `Content-Type: application/x-protobuf`
+* `json`: `Content-Type: application/json`
+
+There is also an allocation size recorder: `jfr.object.allocation.bytes`.
+
+### Stack traces as logs
+
+Use `--stacktraceLogSample N` to send the stack trace of 1 in every N events as an OTLP log record.
+For example `--stacktraceLogSample 100` for large allocations.
+The default is `0`: no logs.
+
+Details:
+* The sample counter is kept per event type, so frequent events do not hide rare ones.
+* The stack trace is in the attribute `code.stacktrace`.
+* The record has the same tags and fields as the metric. Correlate by tags and timestamp.
+* JFR events carry no trace context, so no trace id or span id is attached.
+* Logs follow `--otlpProtocol`: HTTP posts to `/v1/logs`.
+* Logs are always protobuf, also when `--otlpFormat json` is set.
 
 ## Events
 
@@ -188,6 +229,7 @@ A virtual thread is *pinned* when it cannot be unmounted from its carrier thread
 ## Stack traces
 
 Stack traces for several events are sent to InfluxDB.
+For OpenTelemetry, see [Stack traces as logs](#stack-traces-as-logs).
 Via the dashboard you can see the details by clicking in the stacktrace columns.
 
 Example of a big memory allocation stacktrace:
